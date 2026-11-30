@@ -1,0 +1,8 @@
+.gradle/
+.tools/
+.playwright-mcp/
+**/build/
+dist/
+local.properties
+*.jks
+*.keystore

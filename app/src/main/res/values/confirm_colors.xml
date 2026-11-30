@@ -1,0 +1,13 @@
+<resources>
+    <style name="ConfirmTheme" parent="AppTheme">
+        <item name="android:colorAccent">@color/confirm_action</item>
+    </style>
+    <color name="confirm_surface">#FFFFFF</color>
+    <color name="confirm_text">#202124</color>
+    <color name="confirm_secondary_text">#50545C</color>
+    <color name="confirm_action">#242529</color>
+    <color name="confirm_action_text">#FFFFFF</color>
+    <color name="confirm_control">#EEF0F2</color>
+    <color name="confirm_border">#D8DCE2</color>
+    <integer name="confirm_dim_percent">29</integer>
+</resources>

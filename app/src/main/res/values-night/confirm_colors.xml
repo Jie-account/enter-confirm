@@ -1,0 +1,10 @@
+<resources>
+    <color name="confirm_surface">#26282C</color>
+    <color name="confirm_text">#F1F2F4</color>
+    <color name="confirm_secondary_text">#C4C7CE</color>
+    <color name="confirm_action">#F0F1F2</color>
+    <color name="confirm_action_text">#26272A</color>
+    <color name="confirm_control">#34363B</color>
+    <color name="confirm_border">#686D78</color>
+    <integer name="confirm_dim_percent">39</integer>
+</resources>

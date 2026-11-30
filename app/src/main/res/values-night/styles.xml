@@ -1,0 +1,9 @@
+<resources>
+    <bool name="light_bars">false</bool>
+    <color name="background">#14211C</color>
+    <color name="surface">#21332A</color>
+    <color name="text_main">#EDF7F0</color>
+    <color name="text_secondary">#BDD1C5</color>
+    <color name="accent">#92D9C6</color>
+    <color name="accent_text">#102D24</color>
+</resources>

@@ -1,0 +1,80 @@
+package local.enterconfirm;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+final class Rules {
+    static final String MASTER_KEY = "reminders";
+    static final int MIN_WAIT = 1;
+    static final int MAX_WAIT = 120;
+    static final int MAX_PHRASE = 80;
+
+    enum Mode {
+        TAP("tap", R.string.mode_tap),
+        WAIT("wait", R.string.mode_wait),
+        TEXT("text", R.string.mode_text);
+
+        final String key;
+        final int label;
+
+        Mode(String key, int label) {
+            this.key = key;
+            this.label = label;
+        }
+
+        static Mode fromKey(String key) {
+            for (Mode mode : values()) {
+                if (mode.key.equals(key)) {
+                    return mode;
+                }
+            }
+            return TAP;
+        }
+    }
+
+    record Rule(boolean enabled, Mode mode, int seconds, String phrase) {
+        String description(Context context) {
+            if (mode == Mode.WAIT) {
+                return context.getString(R.string.wait_summary, seconds);
+            }
+            return context.getString(mode.label);
+        }
+    }
+
+    private final Context context;
+    final SharedPreferences preferences;
+
+    Rules(Context context) {
+        this.context = context;
+        preferences = context.getSharedPreferences("app_rules", Context.MODE_PRIVATE);
+    }
+
+    boolean active() {
+        return preferences.getBoolean(MASTER_KEY, true);
+    }
+
+    void setActive(boolean active) {
+        preferences.edit().putBoolean(MASTER_KEY, active).apply();
+    }
+
+    Rule get(String packageName) {
+        String key = packageName + "/";
+        return new Rule(
+                preferences.getBoolean(key + "enabled", false),
+                Mode.fromKey(preferences.getString(key + "mode", "")),
+                preferences.getInt(key + "seconds", 5),
+                preferences.getString(key + "phrase", context.getString(R.string.default_phrase)));
+    }
+
+    void setEnabled(String packageName, boolean enabled) {
+        preferences.edit().putBoolean(packageName + "/enabled", enabled).apply();
+    }
+
+    void saveMode(String packageName, Mode mode, int seconds, String phrase) {
+        preferences.edit()
+                .putString(packageName + "/mode", mode.key)
+                .putInt(packageName + "/seconds", seconds)
+                .putString(packageName + "/phrase", phrase)
+                .apply();
+    }
+}

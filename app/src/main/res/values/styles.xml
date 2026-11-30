@@ -1,0 +1,19 @@
+<resources>
+    <style name="AppTheme" parent="AppTheme.Base" />
+    <style name="AppTheme.Base" parent="android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:statusBarColor">@color/background</item>
+        <item name="android:navigationBarColor">#14211C</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+    </style>
+    <bool name="light_bars">true</bool>
+    <color name="background">#F5F7F4</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="text_main">#182720</color>
+    <color name="text_secondary">#485C53</color>
+    <color name="accent">#17594D</color>
+    <color name="accent_text">#FFFFFF</color>
+</resources>
