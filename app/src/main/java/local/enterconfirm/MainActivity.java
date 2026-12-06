@@ -2,11 +2,17 @@ package local.enterconfirm;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.database.ContentObserver;
+import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -19,6 +25,7 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -43,11 +50,30 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public final class MainActivity extends Activity {
+    private final ExecutorService catalogExecutor = new ThreadPoolExecutor(0, 1,
+            10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    private final LruCache<String, Drawable.ConstantState> icons = new LruCache<>(24);
+    private final BroadcastReceiver appsChanged = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())
+                    && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                return;
+            }
+            catalogDirty = true;
+            loadCatalogIfNeeded();
+        }
+    };
     private Rules rules;
     private TextView serviceStatus;
     private TextView appCount;
+    private TextView empty;
     private EditText search;
     private AppAdapter adapter;
     private ListView list;
@@ -57,6 +83,9 @@ public final class MainActivity extends Activity {
     private Character highlightedSection;
     private Character jumpedSection;
     private List<AppCatalog.App> allApps = Collections.emptyList();
+    private boolean resumed;
+    private boolean catalogDirty = true;
+    private boolean catalogLoading;
     private final Runnable connectionChanged = this::showConnectionStatus;
     private final ContentObserver authorizationChanged = new ContentObserver(
             new Handler(Looper.getMainLooper())) {
@@ -132,7 +161,7 @@ public final class MainActivity extends Activity {
         list.setDividerHeight(0);
         list.setClipToPadding(false);
         list.setPadding(0, dp(4), 0, dp(6));
-        TextView empty = Ui.text(this, getString(R.string.no_apps), 16, R.color.text_secondary,
+        empty = Ui.text(this, getString(R.string.loading_apps), 16, R.color.text_secondary,
                 false);
         empty.setGravity(Gravity.CENTER);
         root.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -168,7 +197,21 @@ public final class MainActivity extends Activity {
                 highlightSection(adapter.apps.isEmpty() ? null : adapter.getItem(0).section());
             }
         });
+        observeAppChanges();
         root.requestFocus();
+    }
+
+    private void observeAppChanges() {
+        IntentFilter packages = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        packages.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        packages.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        packages.addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED);
+        packages.addDataScheme("package");
+        registerReceiver(appsChanged, packages);
+        IntentFilter storage = new IntentFilter(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE);
+        storage.addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE);
+        registerReceiver(appsChanged, storage);
     }
 
     @Override
@@ -182,9 +225,15 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        allApps = new AppCatalog(this).launchableApps();
-        updateList();
+        resumed = true;
+        loadCatalogIfNeeded();
         showConnectionStatus();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        super.onPause();
     }
 
     @Override
@@ -192,6 +241,48 @@ public final class MainActivity extends Activity {
         ConfirmService.removeConnectionListener(connectionChanged);
         getContentResolver().unregisterContentObserver(authorizationChanged);
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        unregisterReceiver(appsChanged);
+        catalogExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            icons.evictAll();
+        }
+    }
+
+    private void loadCatalogIfNeeded() {
+        if (!resumed || !catalogDirty || catalogLoading) {
+            return;
+        }
+        catalogDirty = false;
+        catalogLoading = true;
+        catalogExecutor.execute(() -> {
+            // 桌面入口、名称和拼音排序放在后台线程，图标只在列表绑定时加载。
+            List<AppCatalog.App> apps = new AppCatalog(this).launchableApps();
+            runOnUiThread(() -> {
+                if (isDestroyed()) {
+                    return;
+                }
+                catalogLoading = false;
+                if (resumed && catalogDirty) {
+                    loadCatalogIfNeeded();
+                    return;
+                }
+                icons.evictAll();
+                allApps = apps;
+                empty.setText(R.string.no_apps);
+                updateSelectedCount();
+                updateList();
+            });
+        });
     }
 
     private void openServiceSettings() {
@@ -244,35 +335,63 @@ public final class MainActivity extends Activity {
 
     private void updateList() {
         String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
-        List<AppCatalog.App> filtered = new ArrayList<>();
+        List<AppCatalog.App> filtered = query.isEmpty() ? allApps : new ArrayList<>();
         sections.clear();
-        for (AppCatalog.App app : allApps) {
-            if (app.label().toLowerCase(Locale.ROOT).contains(query)
-                    || app.packageName().toLowerCase(Locale.ROOT).contains(query)) {
-                sections.putIfAbsent(app.section(), filtered.size());
-                filtered.add(app);
+        if (!query.isEmpty()) {
+            for (AppCatalog.App app : allApps) {
+                if (app.matches(query)) {
+                    filtered.add(app);
+                }
             }
+        }
+        for (int i = 0; i < filtered.size(); i++) {
+            sections.putIfAbsent(filtered.get(i).section(), i);
         }
         jumpedSection = null;
         adapter.apps = filtered;
         ((View) list.getParent()).setVisibility(filtered.isEmpty() ? View.GONE : View.VISIBLE);
         rebuildSectionBar();
-        refreshRules();
+        adapter.notifyDataSetChanged();
         syncSection(list.getFirstVisiblePosition(), list.getChildCount());
     }
 
-    private void refreshRules() {
+    private void updateSelectedCount() {
         int selected = 0;
         for (AppCatalog.App app : allApps) {
-            if (rules.get(app.packageName()).enabled()) {
+            if (rules.isEnabled(app.packageName())) {
                 selected++;
             }
         }
         appCount.setText(getString(R.string.app_count, selected));
-        adapter.notifyDataSetChanged();
+    }
+
+    private void refreshVisibleRule(String packageName) {
+        for (int i = 0; i < list.getChildCount(); i++) {
+            AppRow row = (AppRow) list.getChildAt(i);
+            if (row.app.packageName().equals(packageName)) {
+                row.refreshRule();
+                return;
+            }
+        }
+    }
+
+    private Drawable loadIcon(AppCatalog.App app) {
+        Drawable.ConstantState cached = icons.get(app.packageName());
+        if (cached != null) {
+            return cached.newDrawable();
+        }
+        Drawable icon = app.info().loadIcon(getPackageManager());
+        Drawable.ConstantState state = icon.getConstantState();
+        if (state != null) {
+            icons.put(app.packageName(), state);
+        }
+        return icon;
     }
 
     private void rebuildSectionBar() {
+        if (sectionButtons.keySet().equals(sections.keySet())) {
+            return;
+        }
         sectionBar.removeAllViews();
         sectionButtons.clear();
         highlightedSection = null;
@@ -293,7 +412,7 @@ public final class MainActivity extends Activity {
             });
             sectionBar.addView(button, new LinearLayout.LayoutParams(-1, 0, 1));
             sectionButtons.put(section, button);
-            styleSection(button, false);
+            styleSection(button);
         }
     }
 
@@ -318,20 +437,25 @@ public final class MainActivity extends Activity {
             return;
         }
         if (highlightedSection != null) {
-            styleSection(sectionButtons.get(highlightedSection), false);
+            sectionButtons.get(highlightedSection).setSelected(false);
         }
         highlightedSection = section;
         if (section != null) {
-            styleSection(sectionButtons.get(section), true);
+            sectionButtons.get(section).setSelected(true);
         }
     }
 
-    private void styleSection(TextView button, boolean active) {
-        button.setSelected(active);
-        button.setTextColor(getColor(active ? R.color.accent_text : R.color.text_secondary));
+    private void styleSection(TextView button) {
+        int[][] states = {{android.R.attr.state_selected}, {}};
+        button.setTextColor(new ColorStateList(states, new int[] {
+                getColor(R.color.accent_text), getColor(R.color.text_secondary)
+        }));
+        GradientDrawable background = Ui.rounded(this, R.color.accent, 9);
+        background.setColor(new ColorStateList(states, new int[] {
+                getColor(R.color.accent), Color.TRANSPARENT
+        }));
         int ink = (getColor(R.color.accent) & 0x00FFFFFF) | 0x33000000;
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ink),
-                active ? Ui.rounded(this, R.color.accent, 9) : null,
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ink), background,
                 Ui.rounded(this, R.color.surface, 9)));
     }
 
@@ -401,7 +525,7 @@ public final class MainActivity extends Activity {
                         }
                     }
                     rules.saveMode(app.packageName(), mode, newSeconds, newPhrase);
-                    refreshRules();
+                    refreshVisibleRule(app.packageName());
                     dialog.dismiss();
                 }));
         dialog.show();
@@ -440,6 +564,7 @@ public final class MainActivity extends Activity {
         private final TextView name;
         private final TextView summary;
         private final Switch toggle;
+        private AppCatalog.App app;
 
         AppRow() {
             super(MainActivity.this);
@@ -469,25 +594,39 @@ public final class MainActivity extends Activity {
             toggle.setMinWidth(dp(52));
             toggle.setMinHeight(dp(48));
             row.addView(toggle);
+            details.setOnClickListener(view -> editRule(app));
+            toggle.setOnCheckedChangeListener((button, checked) -> {
+                if (rules.isEnabled(app.packageName()) != checked) {
+                    rules.setEnabled(app.packageName(), checked);
+                    refreshRule();
+                    updateSelectedCount();
+                }
+            });
         }
 
         void bind(AppCatalog.App app, boolean startsSection) {
-            Rules.Rule rule = rules.get(app.packageName());
             heading.setVisibility(startsSection ? View.VISIBLE : View.GONE);
-            heading.setText(String.valueOf(app.section()));
-            icon.setImageDrawable(app.icon());
-            name.setText(app.label());
-            summary.setText(rule.enabled() ? rule.description(MainActivity.this)
-                    : getString(R.string.off_summary));
-            details.setOnClickListener(view -> editRule(app));
-            details.setContentDescription(getString(R.string.configure_app, app.label()));
-            toggle.setOnCheckedChangeListener(null);
-            toggle.setChecked(rule.enabled());
-            toggle.setContentDescription(getString(R.string.app_switch, app.label()));
-            toggle.setOnCheckedChangeListener((button, checked) -> {
-                rules.setEnabled(app.packageName(), checked);
-                refreshRules();
-            });
+            if (startsSection) {
+                heading.setText(String.valueOf(app.section()));
+            }
+            if (this.app != app) {
+                this.app = app;
+                icon.setImageDrawable(loadIcon(app));
+                name.setText(app.label());
+                details.setContentDescription(getString(R.string.configure_app, app.label()));
+                toggle.setContentDescription(getString(R.string.app_switch, app.label()));
+            }
+            refreshRule();
+        }
+
+        void refreshRule() {
+            boolean enabled = rules.isEnabled(app.packageName());
+            String description = enabled ? rules.get(app.packageName()).description(MainActivity.this)
+                    : getString(R.string.off_summary);
+            if (!TextUtils.equals(summary.getText(), description)) {
+                summary.setText(description);
+            }
+            toggle.setChecked(enabled);
         }
     }
 }

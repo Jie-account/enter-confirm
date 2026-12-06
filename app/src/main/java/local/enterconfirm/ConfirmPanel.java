@@ -150,6 +150,13 @@ final class ConfirmPanel extends FrameLayout {
     }
 
     @Override
+    protected void onDetachedFromWindow() {
+        // 系统移除窗口时也停止倒计时，避免后台继续刷新。
+        removeCallbacks(timer);
+        super.onDetachedFromWindow();
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {

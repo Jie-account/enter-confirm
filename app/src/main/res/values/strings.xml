@@ -18,6 +18,7 @@
     <string name="search_apps">搜索应用名称或包名</string>
     <string name="app_count">已选择 %1$d 款应用</string>
     <string name="no_apps">没有找到匹配的应用</string>
+    <string name="loading_apps">正在读取应用…</string>
     <string name="configure_app">设置 %1$s 的确认方式</string>
     <string name="app_switch">对 %1$s 启用确认</string>
     <string name="mode_tap">点击继续</string>

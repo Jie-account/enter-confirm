@@ -1,6 +1,7 @@
 package local.enterconfirm;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -8,9 +9,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.database.ContentObserver;
 import android.graphics.PixelFormat;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.WindowInsets;
@@ -19,14 +24,20 @@ import android.view.accessibility.AccessibilityEvent;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 public final class ConfirmService extends AccessibilityService {
+    private static final int WINDOW_EVENTS = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
     private static final List<Runnable> CONNECTION_LISTENERS = new ArrayList<>();
     private static boolean connected;
 
     private final ForegroundSession session = new ForegroundSession();
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener =
             (preferences, key) -> onRulesChanged(key);
+    private final ContentObserver inputMethodChanged = new ContentObserver(
+            new Handler(Looper.getMainLooper())) {
+        @Override public void onChange(boolean selfChange) { refreshInputMethod(); }
+    };
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             reset();
@@ -37,6 +48,9 @@ public final class ConfirmService extends AccessibilityService {
     private AppCatalog catalog;
     private WindowManager windows;
     private KeyguardManager keyguard;
+    private Set<String> enabledPackages;
+    private boolean watching;
+    private String inputMethodPackage;
     private ConfirmPanel panel;
     private String panelPackage;
 
@@ -61,6 +75,9 @@ public final class ConfirmService extends AccessibilityService {
             windows = getSystemService(WindowManager.class);
             keyguard = getSystemService(KeyguardManager.class);
             rules.preferences.registerOnSharedPreferenceChangeListener(preferenceListener);
+            getContentResolver().registerContentObserver(
+                    Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
+                    false, inputMethodChanged);
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(screenOff, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -69,58 +86,80 @@ public final class ConfirmService extends AccessibilityService {
             }
         }
         reset();
+        enabledPackages = rules.enabledPackages();
+        refreshInputMethod();
+        updateEventSubscription(true);
         setConnected(true);
     }
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (rules == null || !rules.active()
-                || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                || event.getPackageName() == null) {
+        if (!watching || event.getEventType() != WINDOW_EVENTS || event.getPackageName() == null) {
+            return;
+        }
+        if (panel != null && keyguard.isKeyguardLocked()) {
+            reset();
+            return;
+        }
+
+        String packageName = event.getPackageName().toString();
+        if (packageName.endsWith(".permissioncontroller")) {
+            closePanel();
+            return;
+        }
+        if (isTransientWindow(packageName, event.getClassName())) {
+            return;
+        }
+        if (session.enter(packageName)) {
+            closePanel();
+        }
+        if (!enabledPackages.contains(packageName) || catalog.excluded(packageName)
+                || !session.offerOnce()) {
             return;
         }
         if (keyguard.isKeyguardLocked()) {
             reset();
             return;
         }
-
-        String packageName = event.getPackageName().toString();
-        String windowType = event.getClassName() == null ? "" : event.getClassName().toString();
-        if (packageName.endsWith(".permissioncontroller")) {
-            closePanel();
-            return;
-        }
-        if (isTransientWindow(packageName, windowType)) {
-            return;
-        }
-        if (session.enter(packageName)) {
-            closePanel();
-        }
-        if (packageName.equals(getPackageName()) || catalog.excluded(packageName)) {
-            return;
-        }
-        Rules.Rule rule = rules.get(packageName);
-        if (rule.enabled() && session.offerOnce()) {
-            showPanel(packageName, rule);
-        }
+        showPanel(packageName, rules.get(packageName));
     }
 
-    private boolean isTransientWindow(String packageName, String windowType) {
+    private boolean isTransientWindow(String packageName, CharSequence className) {
         if (packageName.equals(getPackageName())) {
-            return !windowType.equals(MainActivity.class.getName());
+            return !TextUtils.equals(className, MainActivity.class.getName());
         }
         if (packageName.equals(AppCatalog.SYSTEM_UI)) {
             // 通知栏暂时遮住前台。系统最近任务界面则结束这次停留。
+            String windowType = className == null ? "" : className.toString();
             return !windowType.contains("Recents") && !windowType.contains("Overview");
         }
-        if (packageName.equals("android")) {
-            return true;
-        }
+        return packageName.equals("android") || packageName.equals(inputMethodPackage);
+    }
+
+    private void refreshInputMethod() {
         String inputMethod = Settings.Secure.getString(getContentResolver(),
                 Settings.Secure.DEFAULT_INPUT_METHOD);
         ComponentName keyboard = inputMethod == null ? null
                 : ComponentName.unflattenFromString(inputMethod);
-        return keyboard != null && packageName.equals(keyboard.getPackageName());
+        inputMethodPackage = keyboard == null ? null : keyboard.getPackageName();
+    }
+
+    private void updateEventSubscription(boolean reconnecting) {
+        boolean active = rules.active() && !enabledPackages.isEmpty();
+        if (!reconnecting && active == watching) {
+            return;
+        }
+        watching = active;
+        if (!active) {
+            reset();
+        }
+        // 暂停时取消窗口事件投递，保留已授权的服务连接。
+        AccessibilityServiceInfo info = getServiceInfo();
+        int events = active ? WINDOW_EVENTS : 0;
+        if (info != null && info.eventTypes != events) {
+            info.eventTypes = events;
+            setServiceInfo(info);
+        }
     }
 
     private void showPanel(String packageName, Rules.Rule rule) {
@@ -172,11 +211,30 @@ public final class ConfirmService extends AccessibilityService {
     }
 
     private void onRulesChanged(String key) {
+        if (key == null) {
+            reset();
+            enabledPackages = rules.enabledPackages();
+            updateEventSubscription(false);
+            return;
+        }
         if (Rules.MASTER_KEY.equals(key)) {
             reset();
-        } else if (panelPackage != null && !rules.get(panelPackage).enabled()) {
-            closePanel();
+            updateEventSubscription(false);
+            return;
         }
+        String packageName = Rules.enabledPackageFromKey(key);
+        if (packageName == null) {
+            return;
+        }
+        if (rules.isEnabled(packageName)) {
+            enabledPackages.add(packageName);
+        } else {
+            enabledPackages.remove(packageName);
+            if (packageName.equals(panelPackage)) {
+                closePanel();
+            }
+        }
+        updateEventSubscription(false);
     }
 
     private void reset() {
@@ -211,11 +269,14 @@ public final class ConfirmService extends AccessibilityService {
     }
 
     private void disconnect() {
+        watching = false;
         reset();
         if (rules != null) {
             rules.preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener);
+            getContentResolver().unregisterContentObserver(inputMethodChanged);
             unregisterReceiver(screenOff);
             rules = null;
+            enabledPackages = null;
         }
         setConnected(false);
     }

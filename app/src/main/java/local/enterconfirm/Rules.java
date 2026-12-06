@@ -3,8 +3,13 @@ package local.enterconfirm;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
 final class Rules {
     static final String MASTER_KEY = "reminders";
+    private static final String ENABLED_SUFFIX = "/enabled";
     static final int MIN_WAIT = 1;
     static final int MAX_WAIT = 120;
     static final int MAX_PHRASE = 80;
@@ -57,6 +62,27 @@ final class Rules {
         preferences.edit().putBoolean(MASTER_KEY, active).apply();
     }
 
+    boolean isEnabled(String packageName) {
+        return preferences.getBoolean(packageName + ENABLED_SUFFIX, false);
+    }
+
+    // 从既有配置读取启用项，保留原有存储格式。
+    Set<String> enabledPackages() {
+        Set<String> enabled = new HashSet<>();
+        for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
+            String packageName = enabledPackageFromKey(entry.getKey());
+            if (packageName != null && Boolean.TRUE.equals(entry.getValue())) {
+                enabled.add(packageName);
+            }
+        }
+        return enabled;
+    }
+
+    static String enabledPackageFromKey(String key) {
+        return key != null && key.endsWith(ENABLED_SUFFIX)
+                ? key.substring(0, key.length() - ENABLED_SUFFIX.length()) : null;
+    }
+
     Rule get(String packageName) {
         String key = packageName + "/";
         return new Rule(
@@ -67,7 +93,7 @@ final class Rules {
     }
 
     void setEnabled(String packageName, boolean enabled) {
-        preferences.edit().putBoolean(packageName + "/enabled", enabled).apply();
+        preferences.edit().putBoolean(packageName + ENABLED_SUFFIX, enabled).apply();
     }
 
     void saveMode(String packageName, Mode mode, int seconds, String phrase) {
