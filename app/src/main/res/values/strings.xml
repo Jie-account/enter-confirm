@@ -17,7 +17,9 @@
     <string name="apps_heading">应用</string>
     <string name="search_apps">搜索应用名称或包名</string>
     <string name="app_count">已选择 %1$d 款应用</string>
+    <string name="only_enabled_apps">仅显示已开启</string>
     <string name="no_apps">没有找到匹配的应用</string>
+    <string name="no_enabled_apps">暂无已开启确认的应用</string>
     <string name="loading_apps">正在读取应用…</string>
     <string name="configure_app">设置 %1$s 的确认方式</string>
     <string name="app_switch">对 %1$s 启用确认</string>
@@ -27,6 +29,12 @@
     <string name="wait_summary">等待 %1$d 秒后继续</string>
     <string name="off_summary">已关闭</string>
     <string name="edit_rule_title">%1$s · 确认方式</string>
+    <string name="initial_confirmation">首次进入或超时返回</string>
+    <string name="short_return_switch">区分短时间内返回</string>
+    <string name="short_return_help">确认进入后，从离开应用时开始计时。在设定时间内再次进入，使用下方确认方式。</string>
+    <string name="short_return_minutes">返回时限（1–60 分钟）</string>
+    <string name="short_return_minutes_error">请输入 1 到 60 之间的整数</string>
+    <string name="short_return_confirmation">短时间内返回</string>
     <string name="wait_input">等待秒数（1–120）</string>
     <string name="text_input">指定文字（最多 80 字）</string>
     <string name="default_phrase">我现在有明确的用途</string>

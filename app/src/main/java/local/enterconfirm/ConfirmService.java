@@ -14,6 +14,7 @@ import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
@@ -28,10 +29,12 @@ import java.util.Set;
 
 public final class ConfirmService extends AccessibilityService {
     private static final int WINDOW_EVENTS = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+    private static final long SHORT_RETURN_OPENING_MS = 500;
+    private static final long LAUNCHER_REENTRY_MS = 180;
     private static final List<Runnable> CONNECTION_LISTENERS = new ArrayList<>();
     private static boolean connected;
 
-    private final ForegroundSession session = new ForegroundSession();
+    private final ForegroundSession session = new ForegroundSession(SystemClock::elapsedRealtime);
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener =
             (preferences, key) -> onRulesChanged(key);
     private final ContentObserver inputMethodChanged = new ContentObserver(
@@ -40,7 +43,7 @@ public final class ConfirmService extends AccessibilityService {
     };
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            reset();
+            leaveForeground();
         }
     };
 
@@ -53,6 +56,9 @@ public final class ConfirmService extends AccessibilityService {
     private String inputMethodPackage;
     private ConfirmPanel panel;
     private String panelPackage;
+    private long shortReturnShownAt = -1;
+    private String interruptedReturnPackage;
+    private long launcherReentryUntil;
 
     static boolean isConnected() {
         return connected;
@@ -98,7 +104,7 @@ public final class ConfirmService extends AccessibilityService {
             return;
         }
         if (panel != null && keyguard.isKeyguardLocked()) {
-            reset();
+            leaveForeground();
             return;
         }
 
@@ -110,18 +116,36 @@ public final class ConfirmService extends AccessibilityService {
         if (isTransientWindow(packageName, event.getClassName())) {
             return;
         }
-        if (session.enter(packageName)) {
-            closePanel();
-        }
+        boolean restoredReturn = enterForeground(packageName);
         if (!enabledPackages.contains(packageName) || catalog.excluded(packageName)
                 || !session.offerOnce()) {
             return;
         }
         if (keyguard.isKeyguardLocked()) {
-            reset();
+            leaveForeground();
             return;
         }
-        showPanel(packageName, rules.get(packageName));
+        boolean shortReturn = restoredReturn || session.takeShortReturn();
+        showPanel(packageName, rules.confirmation(packageName, shortReturn), shortReturn && !restoredReturn);
+    }
+
+    // 少数桌面在最近任务切回时会短暂抢回窗口。紧接着恢复目标窗口时沿用刚显示的方式。
+    private boolean enterForeground(String packageName) {
+        if (!session.enter(packageName)) {
+            return false;
+        }
+        boolean restoredReturn = packageName.equals(interruptedReturnPackage)
+                && SystemClock.uptimeMillis() < launcherReentryUntil;
+        interruptedReturnPackage = null;
+        if (shortReturnShownAt >= 0 && catalog.isLauncher(packageName)) {
+            long now = SystemClock.uptimeMillis();
+            if (now - shortReturnShownAt <= SHORT_RETURN_OPENING_MS) {
+                interruptedReturnPackage = panelPackage;
+                launcherReentryUntil = now + LAUNCHER_REENTRY_MS;
+            }
+        }
+        closePanel();
+        return restoredReturn;
     }
 
     private boolean isTransientWindow(String packageName, CharSequence className) {
@@ -162,9 +186,9 @@ public final class ConfirmService extends AccessibilityService {
         }
     }
 
-    private void showPanel(String packageName, Rules.Rule rule) {
-        ConfirmPanel view = new ConfirmPanel(this, catalog.labelFor(packageName), rule,
-                this::closePanel, this::returnHome);
+    private void showPanel(String packageName, Rules.Confirmation confirmation, boolean shortReturn) {
+        ConfirmPanel view = new ConfirmPanel(this, catalog.labelFor(packageName), confirmation,
+                this::confirm, this::returnHome);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -184,16 +208,32 @@ public final class ConfirmService extends AccessibilityService {
             windows.addView(view, params);
             panel = view;
             panelPackage = packageName;
+            if (shortReturn) {
+                shortReturnShownAt = SystemClock.uptimeMillis();
+            }
         } catch (WindowManager.BadTokenException | SecurityException failure) {
             Log.w("EnterConfirm", "确认页暂时不可用", failure);
         }
     }
 
-    private void returnHome() {
+    private void confirm(ConfirmPanel view) {
+        if (view != panel) {
+            return;
+        }
+        if (rules.shortReturnEnabled(panelPackage)) {
+            session.confirm(rules.configuredReturnMinutes(panelPackage));
+        }
+        closePanel();
+    }
+
+    private void returnHome(ConfirmPanel view) {
+        if (view != panel) {
+            return;
+        }
         if (performGlobalAction(GLOBAL_ACTION_HOME)) {
             closePanel();
-        } else if (panel != null) {
-            panel.showReturnError();
+        } else {
+            view.showReturnError();
         }
     }
 
@@ -204,6 +244,7 @@ public final class ConfirmService extends AccessibilityService {
         ConfirmPanel view = panel;
         panel = null;
         panelPackage = null;
+        shortReturnShownAt = -1;
         view.release();
         if (view.getParent() != null) {
             windows.removeViewImmediate(view);
@@ -222,22 +263,35 @@ public final class ConfirmService extends AccessibilityService {
             updateEventSubscription(false);
             return;
         }
-        String packageName = Rules.enabledPackageFromKey(key);
-        if (packageName == null) {
-            return;
-        }
-        if (rules.isEnabled(packageName)) {
-            enabledPackages.add(packageName);
-        } else {
-            enabledPackages.remove(packageName);
-            if (packageName.equals(panelPackage)) {
+        String enabledPackage = Rules.enabledPackageFromKey(key);
+        String changedPackage = enabledPackage == null ? Rules.packageFromRuleKey(key) : enabledPackage;
+        if (changedPackage != null) {
+            session.invalidate(changedPackage);
+            if (changedPackage.equals(interruptedReturnPackage)) {
+                interruptedReturnPackage = null;
+            }
+            if (changedPackage.equals(panelPackage)) {
                 closePanel();
             }
         }
-        updateEventSubscription(false);
+        if (enabledPackage != null) {
+            if (rules.isEnabled(enabledPackage)) {
+                enabledPackages.add(enabledPackage);
+            } else {
+                enabledPackages.remove(enabledPackage);
+            }
+            updateEventSubscription(false);
+        }
+    }
+
+    private void leaveForeground() {
+        interruptedReturnPackage = null;
+        closePanel();
+        session.leave();
     }
 
     private void reset() {
+        interruptedReturnPackage = null;
         closePanel();
         session.clear();
     }

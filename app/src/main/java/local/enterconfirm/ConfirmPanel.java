@@ -22,17 +22,19 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.function.Consumer;
+
 final class ConfirmPanel extends FrameLayout {
-    private final Rules.Rule rule;
-    private final Runnable returnHome;
+    private final Rules.Confirmation rule;
+    private final Consumer<ConfirmPanel> returnHome;
     private final Button proceed;
     private final TextView returnError;
     private final Runnable timer = this::showRemainingTime;
     private EditText input;
     private long deadline;
 
-    ConfirmPanel(Context context, String app, Rules.Rule rule, Runnable onContinue,
-            Runnable returnHome) {
+    ConfirmPanel(Context context, String app, Rules.Confirmation rule,
+            Consumer<ConfirmPanel> onContinue, Consumer<ConfirmPanel> returnHome) {
         super(new ContextThemeWrapper(context, R.style.ConfirmTheme));
         this.rule = rule;
         this.returnHome = returnHome;
@@ -56,7 +58,7 @@ final class ConfirmPanel extends FrameLayout {
                 R.color.confirm_text, true));
 
         proceed = actionButton(R.string.continue_button, true);
-        proceed.setOnClickListener(view -> onContinue.run());
+        proceed.setOnClickListener(view -> onContinue.accept(this));
         if (rule.mode() == Rules.Mode.TEXT) {
             TextView phrase = Ui.text(theme, theme.getString(R.string.confirmation_input,
                     rule.phrase()), 14, R.color.confirm_secondary_text, false);
@@ -99,7 +101,7 @@ final class ConfirmPanel extends FrameLayout {
         LinearLayout actions = new LinearLayout(theme);
         card.addView(actions, spaced(16));
         Button back = actionButton(R.string.return_home, false);
-        back.setOnClickListener(view -> returnHome.run());
+        back.setOnClickListener(view -> returnHome.accept(this));
         LinearLayout.LayoutParams backSize = new LinearLayout.LayoutParams(0, -1, 1);
         backSize.setMarginEnd(dp(8));
         actions.addView(back, backSize);
@@ -160,7 +162,7 @@ final class ConfirmPanel extends FrameLayout {
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-                returnHome.run();
+                returnHome.accept(this);
             }
             return true;
         }

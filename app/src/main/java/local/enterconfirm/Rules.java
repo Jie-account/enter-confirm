@@ -10,9 +10,14 @@ import java.util.Set;
 final class Rules {
     static final String MASTER_KEY = "reminders";
     private static final String ENABLED_SUFFIX = "/enabled";
+    private static final String RETURN_ENABLED_SUFFIX = "/return_enabled";
+    private static final String RETURN_MINUTES_SUFFIX = "/return_minutes";
     static final int MIN_WAIT = 1;
     static final int MAX_WAIT = 120;
     static final int MAX_PHRASE = 80;
+    static final int DEFAULT_RETURN_MINUTES = 5;
+    static final int MIN_RETURN_MINUTES = 1;
+    static final int MAX_RETURN_MINUTES = 60;
 
     enum Mode {
         TAP("tap", R.string.mode_tap),
@@ -37,7 +42,7 @@ final class Rules {
         }
     }
 
-    record Rule(boolean enabled, Mode mode, int seconds, String phrase) {
+    record Confirmation(Mode mode, int seconds, String phrase) {
         String description(Context context) {
             if (mode == Mode.WAIT) {
                 return context.getString(R.string.wait_summary, seconds);
@@ -83,24 +88,54 @@ final class Rules {
                 ? key.substring(0, key.length() - ENABLED_SUFFIX.length()) : null;
     }
 
-    Rule get(String packageName) {
-        String key = packageName + "/";
-        return new Rule(
-                preferences.getBoolean(key + "enabled", false),
-                Mode.fromKey(preferences.getString(key + "mode", "")),
-                preferences.getInt(key + "seconds", 5),
-                preferences.getString(key + "phrase", context.getString(R.string.default_phrase)));
+    static String packageFromRuleKey(String key) {
+        int separator = key.indexOf('/');
+        return separator > 0 ? key.substring(0, separator) : null;
+    }
+
+    boolean shortReturnEnabled(String packageName) {
+        return preferences.getBoolean(packageName + RETURN_ENABLED_SUFFIX, false);
+    }
+
+    int configuredReturnMinutes(String packageName) {
+        return preferences.getInt(packageName + RETURN_MINUTES_SUFFIX, DEFAULT_RETURN_MINUTES);
+    }
+
+    Confirmation confirmation(String packageName, boolean shortReturn) {
+        String prefix = confirmationPrefix(packageName, shortReturn);
+        String phrase = preferences.getString(prefix + "phrase", null);
+        return new Confirmation(
+                Mode.fromKey(preferences.getString(prefix + "mode", "")),
+                preferences.getInt(prefix + "seconds", 5),
+                phrase == null ? context.getString(R.string.default_phrase) : phrase);
     }
 
     void setEnabled(String packageName, boolean enabled) {
         preferences.edit().putBoolean(packageName + ENABLED_SUFFIX, enabled).apply();
     }
 
-    void saveMode(String packageName, Mode mode, int seconds, String phrase) {
-        preferences.edit()
-                .putString(packageName + "/mode", mode.key)
-                .putInt(packageName + "/seconds", seconds)
-                .putString(packageName + "/phrase", phrase)
-                .apply();
+    void saveConfirmations(String packageName, Confirmation initial, int returnMinutes,
+            Confirmation shortReturn) {
+        SharedPreferences.Editor editor = preferences.edit();
+        putConfirmation(editor, confirmationPrefix(packageName, false), initial);
+        if (shortReturn == null) {
+            editor.remove(packageName + RETURN_ENABLED_SUFFIX);
+        } else {
+            editor.putBoolean(packageName + RETURN_ENABLED_SUFFIX, true)
+                    .putInt(packageName + RETURN_MINUTES_SUFFIX, returnMinutes);
+            putConfirmation(editor, confirmationPrefix(packageName, true), shortReturn);
+        }
+        editor.apply();
+    }
+
+    private static String confirmationPrefix(String packageName, boolean shortReturn) {
+        return packageName + (shortReturn ? "/return/" : "/");
+    }
+
+    private static void putConfirmation(SharedPreferences.Editor editor, String prefix,
+            Confirmation confirmation) {
+        editor.putString(prefix + "mode", confirmation.mode().key)
+                .putInt(prefix + "seconds", confirmation.seconds())
+                .putString(prefix + "phrase", confirmation.phrase());
     }
 }

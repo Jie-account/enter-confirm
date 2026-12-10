@@ -32,11 +32,13 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.BaseAdapter;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.AbsListView;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -56,6 +58,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 public final class MainActivity extends Activity {
+    private static final String STATE_ONLY_ENABLED = "only_enabled";
+
     private final ExecutorService catalogExecutor = new ThreadPoolExecutor(0, 1,
             10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     private final LruCache<String, Drawable.ConstantState> icons = new LruCache<>(24);
@@ -74,6 +78,7 @@ public final class MainActivity extends Activity {
     private TextView serviceStatus;
     private TextView appCount;
     private TextView empty;
+    private CheckBox onlyEnabled;
     private EditText search;
     private AppAdapter adapter;
     private ListView list;
@@ -142,8 +147,18 @@ public final class MainActivity extends Activity {
 
         root.addView(Ui.text(this, getString(R.string.apps_heading), 21, R.color.text_main, true),
                 spaced(16));
+        LinearLayout appControls = new LinearLayout(this);
+        appControls.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(appControls);
         appCount = Ui.text(this, "", 14, R.color.text_secondary, false);
-        root.addView(appCount);
+        appControls.addView(appCount, new LinearLayout.LayoutParams(0, -2, 1));
+        onlyEnabled = new CheckBox(this);
+        onlyEnabled.setText(R.string.only_enabled_apps);
+        onlyEnabled.setTextSize(14);
+        onlyEnabled.setTextColor(getColor(R.color.text_main));
+        onlyEnabled.setMinHeight(dp(48));
+        onlyEnabled.setChecked(state != null && state.getBoolean(STATE_ONLY_ENABLED));
+        appControls.addView(onlyEnabled, new LinearLayout.LayoutParams(0, -2, 1));
         search = new EditText(this);
         search.setSingleLine(true);
         search.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -192,13 +207,18 @@ public final class MainActivity extends Activity {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable value) {
-                updateList();
-                list.setSelection(0);
-                highlightSection(adapter.apps.isEmpty() ? null : adapter.getItem(0).section());
+                updateListFromStart();
             }
         });
+        onlyEnabled.setOnCheckedChangeListener((button, checked) -> updateListFromStart());
         observeAppChanges();
         root.requestFocus();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean(STATE_ONLY_ENABLED, onlyEnabled.isChecked());
     }
 
     private void observeAppChanges() {
@@ -278,7 +298,6 @@ public final class MainActivity extends Activity {
                 }
                 icons.evictAll();
                 allApps = apps;
-                empty.setText(R.string.no_apps);
                 updateSelectedCount();
                 updateList();
             });
@@ -333,17 +352,28 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
+    private void updateListFromStart() {
+        updateList();
+        list.setSelection(0);
+        highlightSection(adapter.apps.isEmpty() ? null : adapter.getItem(0).section());
+    }
+
     private void updateList() {
         String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
-        List<AppCatalog.App> filtered = query.isEmpty() ? allApps : new ArrayList<>();
-        sections.clear();
-        if (!query.isEmpty()) {
+        boolean enabledOnly = onlyEnabled.isChecked();
+        List<AppCatalog.App> filtered = allApps;
+        if (enabledOnly || !query.isEmpty()) {
+            filtered = new ArrayList<>();
             for (AppCatalog.App app : allApps) {
-                if (app.matches(query)) {
+                if (app.matches(query) && (!enabledOnly || rules.isEnabled(app.packageName()))) {
                     filtered.add(app);
                 }
             }
         }
+        if (filtered.isEmpty() && (!catalogLoading || !allApps.isEmpty())) {
+            empty.setText(enabledOnly && query.isEmpty() ? R.string.no_enabled_apps : R.string.no_apps);
+        }
+        sections.clear();
         for (int i = 0; i < filtered.size(); i++) {
             sections.putIfAbsent(filtered.get(i).section(), i);
         }
@@ -460,75 +490,175 @@ public final class MainActivity extends Activity {
     }
 
     private void editRule(AppCatalog.App app) {
-        Rules.Rule rule = rules.get(app.packageName());
-        LinearLayout content = Ui.column(this);
-        content.setPadding(dp(24), dp(12), dp(24), dp(5));
-        Spinner modes = new Spinner(this);
+        String packageName = app.packageName();
         List<String> labels = new ArrayList<>();
-        for (Rules.Mode mode : Rules.Mode.values()) {
+        Rules.Mode[] modes = Rules.Mode.values();
+        for (Rules.Mode mode : modes) {
             labels.add(getString(mode.label));
         }
         ArrayAdapter<String> modeAdapter = new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_item, labels);
         modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        modes.setAdapter(modeAdapter);
-        modes.setMinimumHeight(dp(48));
-        modes.setSelection(rule.mode().ordinal());
-        content.addView(modes);
 
-        EditText seconds = new EditText(this);
-        seconds.setHint(R.string.wait_input);
-        seconds.setInputType(InputType.TYPE_CLASS_NUMBER);
-        seconds.setFilters(new InputFilter[] {new InputFilter.LengthFilter(3)});
-        seconds.setText(String.valueOf(rule.seconds()));
-        content.addView(seconds);
-        EditText phrase = new EditText(this);
-        phrase.setHint(R.string.text_input);
-        phrase.setSingleLine(true);
-        phrase.setFilters(new InputFilter[] {new InputFilter.LengthFilter(Rules.MAX_PHRASE)});
-        phrase.setText(rule.phrase());
-        content.addView(phrase);
-        modes.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                Rules.Mode mode = Rules.Mode.values()[position];
-                seconds.setVisibility(mode == Rules.Mode.WAIT ? View.VISIBLE : View.GONE);
-                phrase.setVisibility(mode == Rules.Mode.TEXT ? View.VISIBLE : View.GONE);
-            }
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = Ui.column(this);
+        content.setPadding(dp(24), dp(12), dp(24), dp(12));
+        scroll.addView(content);
+        TextView initialLabel = Ui.text(this, getString(R.string.initial_confirmation),
+                14, R.color.text_main, true);
+        content.addView(initialLabel);
+        ConfirmationEditor initial = new ConfirmationEditor(
+                modeAdapter, modes, rules.confirmation(packageName, false));
+        initialLabel.setLabelFor(initial.selection.getId());
+        content.addView(initial);
 
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        Switch separateReturn = new Switch(this);
+        separateReturn.setText(R.string.short_return_switch);
+        separateReturn.setMinHeight(dp(48));
+        separateReturn.setChecked(rules.shortReturnEnabled(packageName));
+        content.addView(separateReturn, spaced(8));
+        LinearLayout returnSettings = Ui.column(this);
+        content.addView(returnSettings);
+        returnSettings.addView(Ui.text(this, getString(R.string.short_return_help),
+                14, R.color.text_secondary, false));
+        EditText minutes = numberField(R.string.short_return_minutes,
+                rules.configuredReturnMinutes(packageName), 2);
+        returnSettings.addView(minutes, spaced(4));
+        TextView returnLabel = Ui.text(this, getString(R.string.short_return_confirmation),
+                14, R.color.text_main, true);
+        returnSettings.addView(returnLabel, spaced(12));
+        ConfirmationEditor shortReturn = new ConfirmationEditor(
+                modeAdapter, modes, rules.confirmation(packageName, true));
+        returnLabel.setLabelFor(shortReturn.selection.getId());
+        returnSettings.addView(shortReturn);
+
+        int visibility = separateReturn.isChecked() ? View.VISIBLE : View.GONE;
+        initialLabel.setVisibility(visibility);
+        returnSettings.setVisibility(visibility);
+        separateReturn.setOnCheckedChangeListener((button, checked) -> {
+            initialLabel.setVisibility(checked ? View.VISIBLE : View.GONE);
+            returnSettings.setVisibility(checked ? View.VISIBLE : View.GONE);
         });
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(getString(R.string.edit_rule_title, app.label()))
-                .setView(content)
+                .setView(scroll)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.save, null)
                 .create();
         dialog.setOnShowListener(ignored ->
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                    Rules.Mode mode = Rules.Mode.values()[modes.getSelectedItemPosition()];
-                    int newSeconds = rule.seconds();
-                    String newPhrase = rule.phrase();
-                    if (mode == Rules.Mode.WAIT) {
-                        String input = seconds.getText().toString();
-                        newSeconds = input.isEmpty() ? 0 : Integer.parseInt(input);
-                        if (newSeconds < Rules.MIN_WAIT || newSeconds > Rules.MAX_WAIT) {
-                            seconds.setError(getString(R.string.wait_error));
+                    Rules.Confirmation initialConfirmation = initial.read();
+                    if (initialConfirmation == null) {
+                        return;
+                    }
+                    int returnMinutes = 0;
+                    Rules.Confirmation returnConfirmation = null;
+                    if (separateReturn.isChecked()) {
+                        returnMinutes = readNumber(minutes, Rules.MIN_RETURN_MINUTES,
+                                Rules.MAX_RETURN_MINUTES, R.string.short_return_minutes_error);
+                        if (returnMinutes == 0) {
                             return;
                         }
-                    } else if (mode == Rules.Mode.TEXT) {
-                        newPhrase = phrase.getText().toString().trim();
-                        if (newPhrase.isEmpty()) {
-                            phrase.setError(getString(R.string.text_error));
+                        returnConfirmation = shortReturn.read();
+                        if (returnConfirmation == null) {
                             return;
                         }
                     }
-                    rules.saveMode(app.packageName(), mode, newSeconds, newPhrase);
-                    refreshVisibleRule(app.packageName());
+                    rules.saveConfirmations(packageName, initialConfirmation,
+                            returnMinutes, returnConfirmation);
+                    refreshVisibleRule(packageName);
                     dialog.dismiss();
                 }));
         dialog.show();
+    }
+
+    private EditText numberField(int hint, int value, int maxDigits) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER);
+        field.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxDigits)});
+        field.setText(String.valueOf(value));
+        return field;
+    }
+
+    private int readNumber(EditText field, int min, int max, int error) {
+        String input = field.getText().toString();
+        int value = input.isEmpty() ? 0 : Integer.parseInt(input);
+        if (value < min || value > max) {
+            field.setError(getString(error));
+            field.requestFocus();
+            return 0;
+        }
+        return value;
+    }
+
+    private final class ConfirmationEditor extends LinearLayout {
+        private final Spinner selection;
+        private final EditText seconds;
+        private final EditText phrase;
+        private final Rules.Mode[] modes;
+        private final Rules.Confirmation original;
+
+        ConfirmationEditor(ArrayAdapter<String> adapter, Rules.Mode[] modes,
+                Rules.Confirmation original) {
+            super(MainActivity.this);
+            setOrientation(VERTICAL);
+            this.modes = modes;
+            this.original = original;
+
+            selection = new Spinner(MainActivity.this);
+            selection.setId(View.generateViewId());
+            selection.setAdapter(adapter);
+            selection.setMinimumHeight(dp(48));
+            selection.setSelection(original.mode().ordinal());
+            addView(selection);
+
+            seconds = numberField(R.string.wait_input, original.seconds(), 3);
+            addView(seconds);
+            phrase = new EditText(MainActivity.this);
+            phrase.setHint(R.string.text_input);
+            phrase.setSingleLine(true);
+            phrase.setFilters(new InputFilter[] {new InputFilter.LengthFilter(Rules.MAX_PHRASE)});
+            phrase.setText(original.phrase());
+            addView(phrase);
+
+            showFields(original.mode());
+            selection.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override
+                public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                    showFields(modes[position]);
+                }
+
+                @Override public void onNothingSelected(AdapterView<?> parent) {}
+            });
+        }
+
+        private void showFields(Rules.Mode mode) {
+            seconds.setVisibility(mode == Rules.Mode.WAIT ? View.VISIBLE : View.GONE);
+            phrase.setVisibility(mode == Rules.Mode.TEXT ? View.VISIBLE : View.GONE);
+        }
+
+        Rules.Confirmation read() {
+            Rules.Mode mode = modes[selection.getSelectedItemPosition()];
+            int wait = original.seconds();
+            String text = original.phrase();
+            if (mode == Rules.Mode.WAIT) {
+                wait = readNumber(seconds, Rules.MIN_WAIT, Rules.MAX_WAIT, R.string.wait_error);
+                if (wait == 0) {
+                    return null;
+                }
+            } else if (mode == Rules.Mode.TEXT) {
+                text = phrase.getText().toString().trim();
+                if (text.isEmpty()) {
+                    phrase.setError(getString(R.string.text_error));
+                    phrase.requestFocus();
+                    return null;
+                }
+            }
+            return new Rules.Confirmation(mode, wait, text);
+        }
     }
 
     private int dp(int value) {
@@ -598,8 +728,12 @@ public final class MainActivity extends Activity {
             toggle.setOnCheckedChangeListener((button, checked) -> {
                 if (rules.isEnabled(app.packageName()) != checked) {
                     rules.setEnabled(app.packageName(), checked);
-                    refreshRule();
                     updateSelectedCount();
+                    if (onlyEnabled.isChecked()) {
+                        updateList();
+                    } else {
+                        refreshRule();
+                    }
                 }
             });
         }
@@ -621,7 +755,8 @@ public final class MainActivity extends Activity {
 
         void refreshRule() {
             boolean enabled = rules.isEnabled(app.packageName());
-            String description = enabled ? rules.get(app.packageName()).description(MainActivity.this)
+            String description = enabled
+                    ? rules.confirmation(app.packageName(), false).description(MainActivity.this)
                     : getString(R.string.off_summary);
             if (!TextUtils.equals(summary.getText(), description)) {
                 summary.setText(description);

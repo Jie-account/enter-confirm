@@ -52,8 +52,12 @@ final class AppCatalog {
 
     boolean excluded(String name) {
         return name.equals(context.getPackageName()) || name.equals(SYSTEM_UI)
-                || name.equals(homePackage) || name.equals("com.android.settings")
+                || isLauncher(name) || name.equals("com.android.settings")
                 || name.equals("android");
+    }
+
+    boolean isLauncher(String name) {
+        return name.equals(homePackage);
     }
 
     String labelFor(String packageName) {
