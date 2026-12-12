@@ -126,7 +126,13 @@ public final class ConfirmService extends AccessibilityService {
             return;
         }
         boolean shortReturn = restoredReturn || session.takeShortReturn();
-        showPanel(packageName, rules.confirmation(packageName, shortReturn), shortReturn && !restoredReturn);
+        Rules.Confirmation confirmation = rules.confirmation(packageName, shortReturn);
+        if (confirmation.mode() == Rules.Mode.NONE) {
+            // 免确认进入也从这次离开时计算下一次返回时限。
+            session.confirm(rules.configuredReturnMinutes(packageName));
+            return;
+        }
+        showPanel(packageName, confirmation, shortReturn && !restoredReturn);
     }
 
     // 少数桌面在最近任务切回时会短暂抢回窗口。紧接着恢复目标窗口时沿用刚显示的方式。

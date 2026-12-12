@@ -26,6 +26,7 @@
     <string name="mode_tap">点击继续</string>
     <string name="mode_wait">等待后继续</string>
     <string name="mode_text">输入指定文字</string>
+    <string name="mode_none">无需确认</string>
     <string name="wait_summary">等待 %1$d 秒后继续</string>
     <string name="off_summary">已关闭</string>
     <string name="edit_rule_title">%1$s · 确认方式</string>

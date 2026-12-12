@@ -491,15 +491,6 @@ public final class MainActivity extends Activity {
 
     private void editRule(AppCatalog.App app) {
         String packageName = app.packageName();
-        List<String> labels = new ArrayList<>();
-        Rules.Mode[] modes = Rules.Mode.values();
-        for (Rules.Mode mode : modes) {
-            labels.add(getString(mode.label));
-        }
-        ArrayAdapter<String> modeAdapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, labels);
-        modeAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-
         ScrollView scroll = new ScrollView(this);
         LinearLayout content = Ui.column(this);
         content.setPadding(dp(24), dp(12), dp(24), dp(12));
@@ -507,8 +498,7 @@ public final class MainActivity extends Activity {
         TextView initialLabel = Ui.text(this, getString(R.string.initial_confirmation),
                 14, R.color.text_main, true);
         content.addView(initialLabel);
-        ConfirmationEditor initial = new ConfirmationEditor(
-                modeAdapter, modes, rules.confirmation(packageName, false));
+        ConfirmationEditor initial = new ConfirmationEditor(false, rules.confirmation(packageName, false));
         initialLabel.setLabelFor(initial.selection.getId());
         content.addView(initial);
 
@@ -527,8 +517,7 @@ public final class MainActivity extends Activity {
         TextView returnLabel = Ui.text(this, getString(R.string.short_return_confirmation),
                 14, R.color.text_main, true);
         returnSettings.addView(returnLabel, spaced(12));
-        ConfirmationEditor shortReturn = new ConfirmationEditor(
-                modeAdapter, modes, rules.confirmation(packageName, true));
+        ConfirmationEditor shortReturn = new ConfirmationEditor(true, rules.confirmation(packageName, true));
         returnLabel.setLabelFor(shortReturn.selection.getId());
         returnSettings.addView(shortReturn);
 
@@ -598,21 +587,29 @@ public final class MainActivity extends Activity {
         private final Spinner selection;
         private final EditText seconds;
         private final EditText phrase;
-        private final Rules.Mode[] modes;
+        private final List<Rules.Mode> modes = new ArrayList<>();
         private final Rules.Confirmation original;
 
-        ConfirmationEditor(ArrayAdapter<String> adapter, Rules.Mode[] modes,
-                Rules.Confirmation original) {
+        ConfirmationEditor(boolean shortReturn, Rules.Confirmation original) {
             super(MainActivity.this);
             setOrientation(VERTICAL);
-            this.modes = modes;
             this.original = original;
 
+            List<String> labels = new ArrayList<>();
+            for (Rules.Mode mode : Rules.Mode.values()) {
+                if (mode.availableFor(shortReturn)) {
+                    modes.add(mode);
+                    labels.add(getString(mode.label));
+                }
+            }
+            ArrayAdapter<String> adapter = new ArrayAdapter<>(MainActivity.this,
+                    android.R.layout.simple_spinner_item, labels);
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
             selection = new Spinner(MainActivity.this);
             selection.setId(View.generateViewId());
             selection.setAdapter(adapter);
             selection.setMinimumHeight(dp(48));
-            selection.setSelection(original.mode().ordinal());
+            selection.setSelection(modes.indexOf(original.mode()));
             addView(selection);
 
             seconds = numberField(R.string.wait_input, original.seconds(), 3);
@@ -628,7 +625,7 @@ public final class MainActivity extends Activity {
             selection.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
                 @Override
                 public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                    showFields(modes[position]);
+                    showFields(modes.get(position));
                 }
 
                 @Override public void onNothingSelected(AdapterView<?> parent) {}
@@ -641,7 +638,7 @@ public final class MainActivity extends Activity {
         }
 
         Rules.Confirmation read() {
-            Rules.Mode mode = modes[selection.getSelectedItemPosition()];
+            Rules.Mode mode = modes.get(selection.getSelectedItemPosition());
             int wait = original.seconds();
             String text = original.phrase();
             if (mode == Rules.Mode.WAIT) {

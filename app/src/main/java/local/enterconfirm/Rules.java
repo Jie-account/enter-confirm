@@ -22,7 +22,8 @@ final class Rules {
     enum Mode {
         TAP("tap", R.string.mode_tap),
         WAIT("wait", R.string.mode_wait),
-        TEXT("text", R.string.mode_text);
+        TEXT("text", R.string.mode_text),
+        NONE("none", R.string.mode_none);
 
         final String key;
         final int label;
@@ -32,9 +33,13 @@ final class Rules {
             this.label = label;
         }
 
-        static Mode fromKey(String key) {
+        boolean availableFor(boolean shortReturn) {
+            return shortReturn || this != NONE;
+        }
+
+        static Mode fromKey(String key, boolean shortReturn) {
             for (Mode mode : values()) {
-                if (mode.key.equals(key)) {
+                if (mode.key.equals(key) && mode.availableFor(shortReturn)) {
                     return mode;
                 }
             }
@@ -105,7 +110,7 @@ final class Rules {
         String prefix = confirmationPrefix(packageName, shortReturn);
         String phrase = preferences.getString(prefix + "phrase", null);
         return new Confirmation(
-                Mode.fromKey(preferences.getString(prefix + "mode", "")),
+                Mode.fromKey(preferences.getString(prefix + "mode", ""), shortReturn),
                 preferences.getInt(prefix + "seconds", 5),
                 phrase == null ? context.getString(R.string.default_phrase) : phrase);
     }
